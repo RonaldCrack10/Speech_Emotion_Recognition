@@ -1,4 +1,4 @@
-"""Dataset loading, speaker-independent splitting, and shared audio preprocessing."""
+"""Dataset-Verwaltung, sprecherunabhängiger Split und gemeinsame Audio-Vorverarbeitung."""
 
 from __future__ import annotations
 
@@ -10,17 +10,19 @@ import numpy as np
 import pandas as pd
 import torch
 
+# Projektwurzel unabhängig vom aktuellen Arbeitsverzeichnis bestimmen
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _resolve_raw_dir(*candidates: Path) -> Path:
-    """Return the first existing dataset path, falling back to the primary layout."""
+    """Gibt den ersten existierenden Datensatz-Ordner zurück (Fallback auf Standardpfad)."""
     for candidate in candidates:
         if candidate.exists():
             return candidate
     return candidates[0]
 
 
+# Unterstützt sowohl data/raw/ (Dokumentation) als auch src/RawData/ (lokales Setup)
 ravdess_path = _resolve_raw_dir(
     ROOT / "data" / "raw" / "Ravedess dataset",
     ROOT / "data" / "raw" / "RAVDESS",
@@ -36,12 +38,14 @@ own_path = _resolve_raw_dir(
     ROOT / "src" / "RawData",
 )
 
-sample_rate = 16_000
-max_len = 4 * sample_rate  # 4 seconds * 16,000 samples/s = 64,000 samples
+sample_rate = 16_000  # WavLM erwartet zwingend 16 kHz Audio
+max_len = 4 * sample_rate  # Maximale Cliplänge: 4 Sekunden = 64.000 Samples
+min_active_len = int(0.5 * sample_rate)  # Mindestlänge (0,5 s) für das CNN-Frontend von WavLM
 
+# RAVDESS-Dateinamen kodieren die Emotion im 3. Feld (02 = calm wird ausgelassen, da in TESS nicht vorhanden)
 ravdess_map = {
     "01": "neutral",
-    "02": None,  # calm is excluded
+    "02": None,
     "03": "happy",
     "04": "sad",
     "05": "angry",
@@ -50,6 +54,7 @@ ravdess_map = {
     "08": "surprise",
 }
 
+# TESS-Dateinamen enden auf den Emotionsnamen ("ps" = pleasant surprise -> surprise)
 tess_map = {
     "angry": "angry",
     "disgust": "disgust",
@@ -69,7 +74,7 @@ def build_metadata(
     tess_dir: str | Path = tess_path,
     own_dir: str | Path | None = own_path,
 ) -> pd.DataFrame:
-    """Scan RAVDESS, TESS, and optional custom recordings into one metadata table."""
+    """Liest RAVDESS, TESS und optionale eigene Mikrofon-Aufnahmen (own_*.wav) in eine Tabelle ein."""
     rows: list[dict] = []
 
     ravdess_root = Path(ravdess_dir)
@@ -85,7 +90,7 @@ def build_metadata(
                 {
                     "path": str(p),
                     "label": label_to_id[emo],
-                    "speaker": f"rav_{int(parts[6]):02d}",
+                    "speaker": f"rav_{int(parts[6]):02d}",  # Sprecher-ID z. B. rav_01 .. rav_24
                     "corpus": "ravdess",
                 }
             )
@@ -108,6 +113,7 @@ def build_metadata(
                 }
             )
 
+    # Eigene Aufnahmen aus src/record_data.py (Format: own_<sprecher>_<emotion>_s<idx>_<rep>.wav)
     if own_dir is not None and Path(own_dir).exists():
         for p in sorted(Path(own_dir).glob("own_*.wav")):
             parts = p.stem.split("_")
@@ -134,7 +140,7 @@ def split(
     val_actors: set[int] | None = None,
     test_actors: set[int] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Split metadata by speaker so validation and test actors never appear in training."""
+    """Teilt strikt nach Sprechern auf, sodass Validierungs- und Test-Stimmen völlig unbekannt bleiben."""
     if val_actors is None:
         val_actors = {15, 16, 17, 18, 19}
     if test_actors is None:
@@ -155,30 +161,33 @@ def split(
 
 
 def augment_data(y: np.ndarray) -> np.ndarray:
-    """Apply lightweight waveform perturbations (gain, shift, noise) for training."""
+    """Simuliert reale Mikrofon-Variationen (Lautstärke, Zeitversatz, Hintergrundrauschen) für Training."""
     y = y.astype(np.float32, copy=True)
     if len(y) == 0:
         return y
 
+    # Zufällige Verstärkung / Abschwächung (Mikrofonabstand)
     if random.random() < 0.5:
-        y = y * random.uniform(0.7, 1.3)
+        y = y * random.uniform(0.65, 1.35)
 
+    # Leichte Zeitverschiebung innerhalb des Fensters
     if random.random() < 0.5 and len(y) > 1600:
         shift = random.randint(-int(0.15 * sample_rate), int(0.15 * sample_rate))
         y = np.roll(y, shift)
 
-    if random.random() < 0.5:
-        noise_scale = float(y.std()) * random.uniform(0.002, 0.05)
+    # Leichtes Hintergrundrauschen gegen Overfitting auf saubere Studioaufnahmen
+    if random.random() < 0.6:
+        noise_scale = max(float(y.std()) * random.uniform(0.005, 0.06), 1e-4)
         y = y + np.random.randn(len(y)).astype(np.float32) * noise_scale
 
     return y
 
 
 def to_mono_float32(y: np.ndarray, sr: int = sample_rate) -> np.ndarray:
-    """Convert arbitrary integer/float mono or stereo audio to 16 kHz mono float32."""
+    """Konvertiert beliebiges Audio (Stereo, Int16/32, andere Abtastrate) sauber nach 16 kHz Mono float32."""
     arr = np.asarray(y)
     if arr.ndim > 1:
-        # Handle both (samples, channels) and (channels, samples)
+        # Unterstützt sowohl (Samples, Kanäle) als auch (Kanäle, Samples)
         channel_axis = 0 if arr.shape[0] <= 4 and arr.shape[1] > arr.shape[0] else -1
         arr = arr.mean(axis=channel_axis)
 
@@ -193,17 +202,55 @@ def to_mono_float32(y: np.ndarray, sr: int = sample_rate) -> np.ndarray:
     return arr
 
 
+def trim_silence_vad(mono: np.ndarray, sr: int = sample_rate, pad_ms: int = 100) -> np.ndarray:
+    """Schneidet Stille & Raumrauschen anhand des adaptiven Noise-Floors ab.
+
+    Warum statt einfachem librosa.effects.trim?
+    Ein einzelner Mikrofon-Klick am Anfang/Ende verzerrt den Peak-Referenzwert von librosa.trim,
+    wodurch stille Pausen erhalten bleiben und WavLM beim Mean-Pooling Richtung 'sad' kippt.
+    """
+    if len(mono) < int(0.2 * sr):
+        return mono
+
+    frame_len = int(0.025 * sr)  # 25 ms Analysefenster
+    hop_len = int(0.010 * sr)    # 10 ms Schrittweite
+    rms = librosa.feature.rms(y=mono, frame_length=frame_len, hop_length=hop_len)[0]
+    if len(rms) < 3 or float(rms.max()) <= 1e-8:
+        return mono
+
+    # 15. Perzentil schätzt den Grundrauschpegel; 98. Perzentil ignoriert kurze Klick-Spitzen
+    noise_floor = float(np.percentile(rms, 15))
+    speech_peak = float(np.percentile(rms, 98))
+    thresh = max(noise_floor * 2.5, speech_peak * 0.08)
+
+    active = np.flatnonzero(rms > thresh)
+    if len(active) < 5:
+        trimmed, _ = librosa.effects.trim(y=mono, top_db=25)
+        return trimmed if len(trimmed) > 0 else mono
+
+    pad_frames = max(1, int((pad_ms / 1000.0) * sr / hop_len))
+    start_frame = max(0, int(active[0]) - pad_frames)
+    end_frame = min(len(rms), int(active[-1]) + pad_frames + 1)
+
+    start_sample = max(0, start_frame * hop_len)
+    end_sample = min(len(mono), end_frame * hop_len + frame_len)
+    trimmed = mono[start_sample:end_sample]
+    return trimmed if len(trimmed) >= min_active_len // 2 else mono
+
+
 def preprocess_audio(
     y: np.ndarray,
     sr: int = sample_rate,
     target_len: int = max_len,
-    trim_db: float = 30.0,
     augment: bool = False,
+    pad_to_target: bool = True,
 ) -> np.ndarray:
-    """Normalize sample rate, trim silence, crop/pad to 4 s, and z-score normalize."""
-    mono = to_mono_float32(y, sr=sr)
-    if len(mono) > 0:
-        mono, _ = librosa.effects.trim(y=mono, top_db=trim_db)
+    """Bereitet Audio für Training und Live-Inferenz identisch auf.
+
+    Bei Live-Einzelclips kann `pad_to_target=False` genutzt werden, damit leere Zero-Padding-Frames
+    das zeitliche Mean-Pooling in WavLM nicht künstlich Richtung ruhiger Emotionen ('sad') verzerren.
+    """
+    mono = trim_silence_vad(to_mono_float32(y, sr=sr), sr=sample_rate)
 
     if augment:
         mono = augment_data(mono)
@@ -212,25 +259,29 @@ def preprocess_audio(
         if augment:
             start = random.randint(0, len(mono) - target_len)
         else:
-            start = (len(mono) - target_len) // 2
+            start = (len(mono) - target_len) // 2  # Zentrierter Ausschnitt bei Evaluation/Inferenz
         mono = mono[start : start + target_len]
 
-    if len(mono) < target_len:
+    if pad_to_target and len(mono) < target_len:
         mono = np.pad(mono, (0, target_len - len(mono)))
+    elif not pad_to_target and len(mono) < min_active_len:
+        # Nur auf 0,5 s auffüllen, falls der gesprochene Abschnitt extrem kurz war
+        mono = np.pad(mono, (0, min_active_len - len(mono)))
 
+    # Z-Score-Normierung pro Clip: macht das Modell unabhängig von absoluter Mikrofon-Lautstärke
     std = float(mono.std())
     return ((mono - float(mono.mean())) / (std + 1e-7)).astype(np.float32)
 
 
 def class_weights(df: pd.DataFrame) -> torch.Tensor:
-    """Inverse-frequency class weights for imbalanced emotion counts."""
+    """Berechnet inverse Klassenhäufigkeiten für balancierte Cross-Entropy-Verluste."""
     counts = np.bincount(df["label"], minlength=len(labels))
     weights = counts.sum() / (len(labels) * np.maximum(counts, 1))
     return torch.tensor(weights, dtype=torch.float32)
 
 
 class EmotionDataset:
-    """PyTorch-compatible dataset returning (normalized_waveform, label_id)."""
+    """PyTorch-Dataset, das (normierte_Wellenform, Emotions_ID) liefert."""
 
     def __init__(self, df: pd.DataFrame, augment: bool = False):
         self.df = df
@@ -242,7 +293,7 @@ class EmotionDataset:
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, int]:
         row = self.df.iloc[idx]
         y, _ = librosa.load(path=row["path"], sr=sample_rate, mono=True)
-        processed = preprocess_audio(y, sr=sample_rate, augment=self.augment)
+        processed = preprocess_audio(y, sr=sample_rate, augment=self.augment, pad_to_target=True)
         return torch.tensor(processed, dtype=torch.float32), int(row["label"])
 
 
