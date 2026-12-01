@@ -1,37 +1,68 @@
-"""Live inference pipeline, microphone recording, and sliding-window timeline."""
+"""live.py: Echtzeit-Inferenz, Mikrofonaufnahme und Sliding-Window-Timeline."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-import librosa
 import numpy as np
 import torch
 from transformers import WavLMModel
 
 from data import labels as default_labels
-from data import max_len, preprocess_audio, sample_rate, to_mono_float32
+from data import (
+    max_len,
+    min_active_len,
+    preprocess_audio,
+    sample_rate,
+    to_mono_float32,
+    trim_silence_vad,
+)
 from extract import extract_batch
-from training import CKPT, load_checkpoint
+from training import CKPT, ROOT, load_checkpoint
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
+DEFAULT_METRICS_PATH = ROOT / "results" / "test_metrics.json"
+
+
+def _default_temperature() -> float:
+    """Liest die auf dem Validierungsset kalibrierte Temperatur aus results/test_metrics.json."""
+    if DEFAULT_METRICS_PATH.exists():
+        try:
+            data = json.loads(DEFAULT_METRICS_PATH.read_text(encoding="utf-8"))
+            temp = float(data.get("temperature", 1.0))
+            if 0.2 <= temp <= 10.0:
+                return temp
+        except (ValueError, OSError):
+            pass
+    return 1.0
 
 
 def compute_rms(y: np.ndarray, sr: int = sample_rate) -> float:
-    """Return root-mean-square loudness of mono-converted float32 audio."""
+    """Berechnet den RMS-Lautstärkepegel des auf 16 kHz Mono konvertierten Signals."""
     mono = to_mono_float32(y, sr=sr)
     if len(mono) == 0:
         return 0.0
     return float(np.sqrt(np.mean(mono**2)))
 
 
-def preprocess(y: np.ndarray, sr: int = sample_rate) -> np.ndarray:
-    """Preprocess live audio identically to training/evaluation clips."""
-    return preprocess_audio(y, sr=sr, target_len=max_len, trim_db=30.0, augment=False)
+def preprocess(y: np.ndarray, sr: int = sample_rate, pad_to_target: bool = False) -> np.ndarray:
+    """Bereitet Live-Audio auf.
+
+    Standardmäßig wird `pad_to_target=False` genutzt: Bei kurzen Live-Äußerungen (z. B. 1,5 s)
+    bleiben keine 2,5 s Zero-Padding im Input, die beim Pooling Richtung 'sad' ziehen würden.
+    """
+    return preprocess_audio(
+        y,
+        sr=sr,
+        target_len=max_len,
+        augment=False,
+        pad_to_target=pad_to_target,
+    )
 
 
 def record(second: float = 4.0) -> np.ndarray:
-    """Record mono 16 kHz audio from the default input device."""
+    """Nimmt Mono-Audio mit 16 kHz über das Standard-Mikrofon auf."""
     import sounddevice as sd
 
     audio = sd.rec(
@@ -45,13 +76,13 @@ def record(second: float = 4.0) -> np.ndarray:
 
 
 def show(audio: dict[str, float]) -> None:
-    """Print sorted emotion probabilities to stdout."""
+    """Gibt sortierte Emotionswahrscheinlichkeiten übersichtlich im Terminal aus."""
     for k, v in sorted(audio.items(), key=lambda kv: -kv[1]):
         print(f"{k:9s} {'.' * int(v * 30):30s} {v:.2f}")
 
 
 class Prediction:
-    """End-to-end predictor wrapping frozen WavLM-Large and a trained WeightedSER head."""
+    """Kapselt gefrorenes WavLM-Large + trainierten WeightedSER-Kopf für Live-Vorhersagen."""
 
     def __init__(
         self,
@@ -69,15 +100,17 @@ class Prediction:
         self.mean = torch.from_numpy(ckpt["mean"]).to(self.device)
         self.std = torch.from_numpy(ckpt["std"]).to(self.device)
         self.labels = list(ckpt.get("labels", default_labels))
-        self.temperature = float(ckpt.get("temperature", 1.0))
+        # Erkennt automatisch ob der Checkpoint mit mean (1024) oder stats (2048) trainiert wurde
+        self.pooling = "stats" if self.mean.shape[-1] == 2048 else "mean"
+        self.temperature = float(ckpt.get("temperature", _default_temperature()))
 
     def layer_weights(self) -> np.ndarray:
-        """Return the learned softmax weights across all WavLM layers."""
+        """Gibt die gelernten Softmax-Gewichte aller 25 WavLM-Schichten zurück."""
         return self.head.layer_weights().detach().cpu().numpy()
 
     @torch.no_grad()
     def _logits_from_waveforms(self, batch: torch.Tensor) -> torch.Tensor:
-        emb = extract_batch(self.encoder, batch.to(self.device))
+        emb = extract_batch(self.encoder, batch.to(self.device), pooling=self.pooling)
         emb = (emb - self.mean) / self.std
         return self.head(emb)
 
@@ -88,9 +121,9 @@ class Prediction:
         sr: int = sample_rate,
         temperature: float | None = None,
     ) -> dict[str, float]:
-        """Predict emotion probability distribution for a single audio clip."""
+        """Schätzt die Emotionsverteilung für einen einzelnen Sprach-Clip (ohne Null-Padding-Verwässerung)."""
         temp = self.temperature if temperature is None else float(temperature)
-        x = torch.from_numpy(preprocess(y, sr=sr)).float().unsqueeze(0)
+        x = torch.from_numpy(preprocess(y, sr=sr, pad_to_target=False)).float().unsqueeze(0)
         logits = self._logits_from_waveforms(x) / max(temp, 1e-4)
         probs = torch.softmax(logits, dim=1)[0].cpu().numpy()
         return {label: float(p) for label, p in zip(self.labels, probs)}
@@ -105,17 +138,19 @@ class Prediction:
         ema_alpha: float = 0.65,
         temperature: float | None = None,
     ) -> list[dict]:
-        """Compute smoothed emotion trajectories over overlapping sliding windows."""
+        """Berechnet einen geglätteten Emotionsverlauf über überlappende Zeitfenster."""
         mono = to_mono_float32(y, sr=sr)
         if len(mono) == 0:
             return []
 
-        trimmed, _ = librosa.effects.trim(mono, top_db=35)
-        signal = trimmed if len(trimmed) > int(0.4 * sample_rate) else mono
+        signal = trim_silence_vad(mono, sr=sample_rate)
+        if len(signal) < min_active_len:
+            signal = mono
 
-        win_samples = max(int(window_s * sample_rate), int(0.5 * sample_rate))
+        win_samples = max(int(window_s * sample_rate), min_active_len)
         hop_samples = max(int(hop_s * sample_rate), int(0.25 * sample_rate))
 
+        # Kurze Clips werden direkt als ein Punkt ausgewertet
         if len(signal) <= win_samples:
             probs = self.predict(signal, sr=sample_rate, temperature=temperature)
             return [{"t": round(len(signal) / sample_rate / 2, 2), "probs": probs}]
@@ -124,20 +159,24 @@ class Prediction:
         times = []
         for start in range(0, len(signal) - win_samples + 1, hop_samples):
             chunk = signal[start : start + win_samples]
+            # Stille Zwischenpausen überspringen, damit sie die Kurve nicht nach unten ziehen
+            if float(np.sqrt(np.mean(chunk**2))) < 0.002:
+                continue
             chunk_norm = (chunk - float(chunk.mean())) / (float(chunk.std()) + 1e-7)
-            padded = np.pad(chunk_norm, (0, max(0, max_len - len(chunk_norm))))[:max_len]
-            windows.append(padded.astype(np.float32))
+            windows.append(chunk_norm.astype(np.float32))
             times.append(round((start + win_samples / 2) / sample_rate, 2))
 
         if not windows:
             probs = self.predict(signal, sr=sample_rate, temperature=temperature)
             return [{"t": round(len(signal) / sample_rate / 2, 2), "probs": probs}]
 
+        # Alle Fenster in einem gemeinsamen Batch durch WavLM schicken (deutlich schneller auf CPU)
         temp = self.temperature if temperature is None else float(temperature)
         batch = torch.from_numpy(np.stack(windows)).float()
         logits = self._logits_from_waveforms(batch) / max(temp, 1e-4)
         raw_probs = torch.softmax(logits, dim=1).cpu().numpy()
 
+        # Exponentielle Glättung (EMA) verhindert nervöses Springen zwischen benachbarten Fenstern
         timeline = []
         smoothed = raw_probs[0].copy()
         for idx, t in enumerate(times):
@@ -151,10 +190,10 @@ class Prediction:
 if __name__ == "__main__":
     pred = Prediction()
     while True:
-        input("\nPress Enter and Speak for 4s (Ctrl+C to End) ")
+        input("\nEnter drücken und 4s sprechen (Strg+C zum Beenden) ")
         y = record()
-        print(f"Level (RMS): {compute_rms(y):.4f}")
+        print(f"Pegel (RMS): {compute_rms(y):.4f}")
         show(pred.predict(y))
-        response = input("Do you want to test once more? (y/n): ").strip().lower()
+        response = input("Noch einmal testen? (y/n): ").strip().lower()
         if response != "y":
             break
