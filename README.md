@@ -2,7 +2,7 @@
 
 **Speak into your microphone and see which emotion the model hears in your voice.**
 
-![Demo screenshot](docs/Bild.png)
+![Demo screenshot](docs/bild.mp4)
 
 ## What is this?
 
