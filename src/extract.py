@@ -1,8 +1,8 @@
-"""extract.py: Berechnet WavLM-Large-Embeddings einmalig und speichert sie als .npz.
+"""extract.py: Compute frozen WavLM-Large embeddings once and save them as .npz files.
 
-Unterstützt sowohl klassisches Mean-Pooling ('mean', 1024-dim, kompatibel mit bestehenden Checkpoints)
-als auch maskiertes Mean+Std-Statistik-Pooling ('stats', 2048-dim), um Dynamik-Spitzen bei
-'fear', 'happy' und 'surprise' besser zu erhalten.
+Supports both standard mean pooling ('mean', 1024-dim, compatible with existing checkpoints)
+and masked mean+std statistics pooling ('stats', 2048-dim) to preserve energy/pitch spikes
+for high-arousal emotions such as 'fear', 'happy', and 'surprise'.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from transformers import WavLMModel
 
-from data import EmotionDataset, build_metadata, own_path, ravdess_path, split, tess_path
+from data import EmotionDataset, build_metadata, ravdess_path, split, tess_path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "processed"
@@ -30,12 +30,15 @@ def extract_batch(
     pooling: str = "mean",
     attention_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Wandelt normierte Audio-Batches (B, L) in Schicht-Embeddings (B, 25, D) um."""
-    out = encoder(x, attention_mask=attention_mask, output_hidden_states=True)
-    h = torch.stack(out.hidden_states, dim=1)  # (B, 25, T, 1024) für WavLM-Large
+    """Convert normalized waveform batches (B, L) into layer embeddings (B, 25, D)."""
+    kwargs = {"output_hidden_states": True}
+    if attention_mask is not None:
+        kwargs["attention_mask"] = attention_mask
+    out = encoder(x, **kwargs)
+    h = torch.stack(out.hidden_states, dim=1)  # (B, 25, T, 1024) for WavLM-Large
 
     if attention_mask is not None and hasattr(encoder, "_get_feature_vector_attention_mask"):
-        # Nur echte Sprach-Frames berücksichtigen, damit Zero-Padding das Ergebnis nicht verwässert
+        # Pool only over active speech frames so zero-padding does not dilute embeddings
         frame_mask = encoder._get_feature_vector_attention_mask(h.shape[2], attention_mask)
         mask = frame_mask[:, None, :, None].to(h.dtype)
         denom = mask.sum(dim=2).clamp(min=1.0)
@@ -62,18 +65,18 @@ def extract_split(
     pooling: str = "mean",
     out_prefix: str = "emb",
 ) -> None:
-    """Extrahiert Embeddings für einen Split inkl. optionaler augmentierter Trainingskopien."""
-    # Erste Runde immer sauber (augment=False); weitere Kopien mit Mikrofon-/Rausch-Augmentation
+    """Extract embeddings for one split, optionally adding augmented training copies."""
+    # Always run one clean pass first; additional passes apply mic/noise augmentation
     passes = [("clean", False)] + [(f"aug_{i + 1}", True) for i in range(augment_copies)]
     feats, ys, speakers, corpora = [], [], [], []
 
     for tag, aug in passes:
-        # shuffle=False ist Pflicht, damit die Reihenfolge exakt zu den Zeilen in df passt
+        # shuffle=False is required so embedding indices stay aligned with dataframe rows
         loader = DataLoader(EmotionDataset(df, augment=aug), batch_size=batch_size, shuffle=False)
         for x, _ in tqdm(loader, desc=f"{name} ({tag})"):
-            # Aktive Nicht-Null-Samples als Maske ableiten, falls am Ende gepaddet wurde
+            # Derive an active-sample mask when clips are zero-padded at the tail
             mask = (x.abs() > 1e-6).long().to(device)
-            # Mindestens das erste Frame aktiv halten, falls ein Clip komplett still ist
+            # Keep at least the first frame active in case a clip is completely silent
             mask[:, : min(800, mask.shape[1])] = 1
             feats.append(
                 extract_batch(encoder, x.to(device), pooling=pooling, attention_mask=mask)
@@ -94,18 +97,18 @@ def extract_split(
         speaker=np.concatenate(speakers),
         corpus=np.concatenate(corpora),
     )
-    print(f"Gespeichert: {out_file.name} -> {X.shape}")
+    print(f"Saved: {out_file.name} -> {X.shape}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="WavLM-Large Embeddings extrahieren")
-    parser.add_argument("--augment-copies", type=int, default=2, help="Zusätzliche augmentierte Kopien für train")
-    parser.add_argument("--pooling", choices=["mean", "stats"], default="mean", help="mean (1024) oder stats (2048)")
-    parser.add_argument("--prefix", default="emb", help="Dateiname-Präfix unter data/processed/")
+    parser = argparse.ArgumentParser(description="Extract WavLM-Large embeddings")
+    parser.add_argument("--augment-copies", type=int, default=2, help="Extra augmented passes for train")
+    parser.add_argument("--pooling", choices=["mean", "stats"], default="mean", help="mean (1024) or stats (2048)")
+    parser.add_argument("--prefix", default="emb", help="Filename prefix under data/processed/")
     args = parser.parse_args()
 
     encoder = WavLMModel.from_pretrained("microsoft/wavlm-large").to(device).eval()
-    df = build_metadata(ravdess_path, tess_path, own_path)
+    df = build_metadata(ravdess_path, tess_path)
     train_df, val_df, test_df = split(df)
 
     for split_name, split_df, copies in [

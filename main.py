@@ -17,8 +17,8 @@ def main() -> None:
         "command",
         nargs="?",
         default="app",
-        choices=["app", "eval", "experiments"],
-        help="Run the Gradio demo (app), checkpoint evaluation (eval), or conference ablations (experiments).",
+        choices=["app", "eval"],
+        help="Run the Gradio demo (app) or checkpoint evaluation (eval).",
     )
     args = parser.parse_args()
 
@@ -31,10 +31,6 @@ def main() -> None:
         from evaluation import run_evaluation
 
         run_evaluation()
-    elif args.command == "experiments":
-        from experiments import run_all_experiments
-
-        run_all_experiments()
 
 
 if __name__ == "__main__":

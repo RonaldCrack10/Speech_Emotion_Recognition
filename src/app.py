@@ -348,7 +348,7 @@ footer {display:none !important;}
 /* Hero */
 .hero {text-align:center; padding:44px 8px 26px; margin:0 auto; max-width:820px;}
 .hero h1 {font-family:'Bricolage Grotesque',sans-serif; font-variation-settings:'wdth' 78;
-  font-size:clamp(2.3rem,5vw,3.7rem); font-weight:800; line-height:1; letter-spacing:-.03em;
+  font-size:clamp(4rem,6vw,5rem); font-weight:800; line-height:1; letter-spacing:-.03em;
   margin:0; text-wrap:balance; color:transparent;
   background:linear-gradient(180deg,#f8f1e1 20%,#cdbd96 100%);
   -webkit-background-clip:text; background-clip:text;}
@@ -357,7 +357,7 @@ footer {display:none !important;}
 .eq i:nth-child(-n+6), .eq i:nth-last-child(-n+6) {background:rgba(239,230,210,.35);}
 .hero p {color:var(--beige-dim); margin:0 auto; font-size:1.05rem; line-height:1.55; max-width:46ch;}
 
-/* Karten */
+/* Cards */
 .card {background:rgba(239,230,210,.05); border:1px solid rgba(239,230,210,.14); backdrop-filter:blur(10px);
   border-radius:16px; padding:20px; color:var(--beige);}
 .result {text-align:center; border-radius:28px; padding:28px 24px; background:var(--forest-700);
@@ -373,7 +373,7 @@ footer {display:none !important;}
 .gt-ok {background:rgba(34,197,94,.16); color:#86efac; border:1px solid rgba(34,197,94,.4);}
 .gt-miss {background:rgba(245,158,11,.16); color:#fcd34d; border:1px solid rgba(245,158,11,.4);}
 
-/* Balken */
+/* Probability bars */
 .bars {margin-top:14px; text-align:left;}
 .row {display:grid; grid-template-columns:110px 1fr 48px; align-items:center; gap:10px; margin:8px 0;}
 .nm {color:var(--beige); font-size:.92rem; display:flex; align-items:center; gap:8px;}
@@ -382,13 +382,13 @@ footer {display:none !important;}
 .track {height:10px; background:rgba(239,230,210,.10); border-radius:99px; overflow:hidden;}
 .fill {height:100%; border-radius:99px; transition:width .6s ease;}
 
-/* Aufnahme-Button: das einzige große Lila */
+/* Record button: the primary violet accent */
 .rec-btn {background:var(--volt) !important; color:var(--forest-950) !important; border:none !important;
   font-size:1.05rem !important; font-weight:700 !important; padding:16px !important;
   border-radius:999px !important; box-shadow:0 10px 36px -8px rgba(180,76,255,.65);}
 .rec-btn:hover {filter:brightness(1.08);}
 
-/* Status, Historie */
+/* Status & history */
 .pill {display:inline-flex; align-items:center; gap:10px; padding:9px 15px; border-radius:99px;
   background:rgba(239,230,210,.07); border:1px solid rgba(239,230,210,.16); color:var(--beige); margin-top:10px;}
 .dot {width:10px; height:10px; border-radius:50%; background:var(--beige-dim);}
@@ -401,13 +401,13 @@ footer {display:none !important;}
 .chip {display:inline-flex; align-items:center; gap:8px; margin:4px 6px 4px 0; padding:5px 11px; border-radius:99px;
   border:1px solid rgba(239,230,210,.18); background:rgba(239,230,210,.05); color:var(--beige); font-size:.88rem;}
 
-/* Text */
+/* Typography */
 .how {line-height:1.5;}
 .how p {margin:10px 0 0; color:var(--beige-dim);}
 .how b {color:var(--beige);}
 .foot {text-align:center; color:var(--beige-dim); font-size:.85rem; padding:18px 0 6px;}
 
-/* Tabs und Fokus */
+/* Tabs & focus ring */
 button[role="tab"] {color:var(--beige-dim) !important; font-weight:600;}
 button[role="tab"][aria-selected="true"] {color:var(--beige) !important; border-bottom-color:var(--volt) !important;}
 .gradio-container :focus-visible {outline:2px solid var(--volt); outline-offset:2px;}
@@ -415,7 +415,7 @@ button[role="tab"][aria-selected="true"] {color:var(--beige) !important; border-
 @media (max-width:640px) {.row {grid-template-columns:90px 1fr 44px;} .orb {width:120px; height:120px;}}
 @media (prefers-reduced-motion:reduce) {.pill.rec .dot {animation:none;} .fill {transition:none;}}
 
-/* Animierter Hintergrund */
+/* Animated background */
 body, gradio-app {background:#0a1c13 !important;}
 div:has(> .bg) {padding:0 !important; margin:0 !important; min-height:0 !important;
   border:0 !important; background:transparent !important;}

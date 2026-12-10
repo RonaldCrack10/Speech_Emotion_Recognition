@@ -1,16 +1,18 @@
+"""Interactive helper script to record custom emotion samples for domain adaptation."""
+
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
+from data import labels, sample_rate
 from live import record
-from data import sample_rate, labels
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "raw"
 
-SPEAKER = ""          # pro Person ändern, z. B. "anna"
-REPS = 3                   # Wiederholungen pro Emotion und Satz
+SPEAKER = ""  # Set per speaker, e.g. "anna"
+REPS = 3      # Repetitions per emotion and sentence
 SENTENCES = [
     "Kids are talking by the door",
     "Dogs are sitting by the door",
@@ -28,16 +30,16 @@ def run():
                 if path.exists():
                     continue
                 while True:
-                    input(f'\n[{emo.upper()}] "{sentence}"   Enter, then speak ')
+                    input(f'\n[{emo.upper()}] "{sentence}"   Press Enter, then speak ')
                     y = record(4)
                     rms = float(np.sqrt((y ** 2).mean()))
                     if rms < 0.01:
-                        print(f"Voice ton too low (Pegel {rms:.4f}), repeat")
+                        print(f"Voice level too low (RMS {rms:.4f}), please repeat")
                         continue
                     if input("Save? Enter = yes, n = no ").strip().lower() != "n":
                         break
                 sf.write(path, y, sample_rate)
-                print("gespeichert:", path.name)
+                print("Saved:", path.name)
 
 
 if __name__ == "__main__":

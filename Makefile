@@ -8,9 +8,6 @@ run:
 eval:
 	$(PYTHON) main.py eval
 
-experiments:
-	$(PYTHON) main.py experiments
-
 install:
 	uv sync
 

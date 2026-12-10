@@ -30,7 +30,12 @@ class DummyEncoder(nn.Module):
         self.n_layers = n_layers
         self.hidden = hidden
 
-    def forward(self, x: torch.Tensor, output_hidden_states: bool = True):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        output_hidden_states: bool = True,
+    ):
         bsz = x.shape[0]
         energy = x.abs().mean(dim=1, keepdim=True).unsqueeze(-1)  # (B, 1, 1)
         base = torch.ones((bsz, 8, self.hidden), device=x.device, dtype=x.dtype) * energy

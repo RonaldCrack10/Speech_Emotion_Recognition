@@ -1,4 +1,4 @@
-"""live.py: Echtzeit-Inferenz, Mikrofonaufnahme und Sliding-Window-Timeline."""
+"""live.py: Real-time inference, microphone recording, and sliding-window emotion timeline."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ DEFAULT_METRICS_PATH = ROOT / "results" / "test_metrics.json"
 
 
 def _default_temperature() -> float:
-    """Liest die auf dem Validierungsset kalibrierte Temperatur aus results/test_metrics.json."""
+    """Read the validation-calibrated temperature from results/test_metrics.json."""
     if DEFAULT_METRICS_PATH.exists():
         try:
             data = json.loads(DEFAULT_METRICS_PATH.read_text(encoding="utf-8"))
@@ -39,7 +39,7 @@ def _default_temperature() -> float:
 
 
 def compute_rms(y: np.ndarray, sr: int = sample_rate) -> float:
-    """Berechnet den RMS-Lautstärkepegel des auf 16 kHz Mono konvertierten Signals."""
+    """Compute the RMS loudness of audio converted to 16 kHz mono float32."""
     mono = to_mono_float32(y, sr=sr)
     if len(mono) == 0:
         return 0.0
@@ -47,10 +47,10 @@ def compute_rms(y: np.ndarray, sr: int = sample_rate) -> float:
 
 
 def preprocess(y: np.ndarray, sr: int = sample_rate, pad_to_target: bool = False) -> np.ndarray:
-    """Bereitet Live-Audio auf.
+    """Preprocess live audio.
 
-    Standardmäßig wird `pad_to_target=False` genutzt: Bei kurzen Live-Äußerungen (z. B. 1,5 s)
-    bleiben keine 2,5 s Zero-Padding im Input, die beim Pooling Richtung 'sad' ziehen würden.
+    Uses `pad_to_target=False` by default so short live utterances (e.g. 1.5 s) do not carry
+    2.5 s of zero-padding that would pull WavLM temporal pooling toward 'sad'.
     """
     return preprocess_audio(
         y,
@@ -62,7 +62,7 @@ def preprocess(y: np.ndarray, sr: int = sample_rate, pad_to_target: bool = False
 
 
 def record(second: float = 4.0) -> np.ndarray:
-    """Nimmt Mono-Audio mit 16 kHz über das Standard-Mikrofon auf."""
+    """Record 16 kHz mono audio from the default input device."""
     import sounddevice as sd
 
     audio = sd.rec(
@@ -76,13 +76,13 @@ def record(second: float = 4.0) -> np.ndarray:
 
 
 def show(audio: dict[str, float]) -> None:
-    """Gibt sortierte Emotionswahrscheinlichkeiten übersichtlich im Terminal aus."""
+    """Print sorted emotion probabilities in the terminal."""
     for k, v in sorted(audio.items(), key=lambda kv: -kv[1]):
         print(f"{k:9s} {'.' * int(v * 30):30s} {v:.2f}")
 
 
 class Prediction:
-    """Kapselt gefrorenes WavLM-Large + trainierten WeightedSER-Kopf für Live-Vorhersagen."""
+    """End-to-end predictor combining frozen WavLM-Large and a trained WeightedSER head."""
 
     def __init__(
         self,
@@ -100,12 +100,12 @@ class Prediction:
         self.mean = torch.from_numpy(ckpt["mean"]).to(self.device)
         self.std = torch.from_numpy(ckpt["std"]).to(self.device)
         self.labels = list(ckpt.get("labels", default_labels))
-        # Erkennt automatisch ob der Checkpoint mit mean (1024) oder stats (2048) trainiert wurde
+        # Automatically detect whether the checkpoint uses mean (1024) or stats (2048) pooling
         self.pooling = "stats" if self.mean.shape[-1] == 2048 else "mean"
         self.temperature = float(ckpt.get("temperature", _default_temperature()))
 
     def layer_weights(self) -> np.ndarray:
-        """Gibt die gelernten Softmax-Gewichte aller 25 WavLM-Schichten zurück."""
+        """Return the learned softmax weights across all 25 WavLM layers."""
         return self.head.layer_weights().detach().cpu().numpy()
 
     @torch.no_grad()
@@ -121,7 +121,7 @@ class Prediction:
         sr: int = sample_rate,
         temperature: float | None = None,
     ) -> dict[str, float]:
-        """Schätzt die Emotionsverteilung für einen einzelnen Sprach-Clip (ohne Null-Padding-Verwässerung)."""
+        """Predict emotion probabilities for a single speech clip without zero-padding dilution."""
         temp = self.temperature if temperature is None else float(temperature)
         x = torch.from_numpy(preprocess(y, sr=sr, pad_to_target=False)).float().unsqueeze(0)
         logits = self._logits_from_waveforms(x) / max(temp, 1e-4)
@@ -138,7 +138,7 @@ class Prediction:
         ema_alpha: float = 0.65,
         temperature: float | None = None,
     ) -> list[dict]:
-        """Berechnet einen geglätteten Emotionsverlauf über überlappende Zeitfenster."""
+        """Compute smoothed emotion probabilities across overlapping sliding windows."""
         mono = to_mono_float32(y, sr=sr)
         if len(mono) == 0:
             return []
@@ -150,7 +150,7 @@ class Prediction:
         win_samples = max(int(window_s * sample_rate), min_active_len)
         hop_samples = max(int(hop_s * sample_rate), int(0.25 * sample_rate))
 
-        # Kurze Clips werden direkt als ein Punkt ausgewertet
+        # Short clips collapse to a single timeline point
         if len(signal) <= win_samples:
             probs = self.predict(signal, sr=sample_rate, temperature=temperature)
             return [{"t": round(len(signal) / sample_rate / 2, 2), "probs": probs}]
@@ -159,7 +159,7 @@ class Prediction:
         times = []
         for start in range(0, len(signal) - win_samples + 1, hop_samples):
             chunk = signal[start : start + win_samples]
-            # Stille Zwischenpausen überspringen, damit sie die Kurve nicht nach unten ziehen
+            # Skip silent gaps so pauses do not drag the trajectory downward
             if float(np.sqrt(np.mean(chunk**2))) < 0.002:
                 continue
             chunk_norm = (chunk - float(chunk.mean())) / (float(chunk.std()) + 1e-7)
@@ -170,13 +170,13 @@ class Prediction:
             probs = self.predict(signal, sr=sample_rate, temperature=temperature)
             return [{"t": round(len(signal) / sample_rate / 2, 2), "probs": probs}]
 
-        # Alle Fenster in einem gemeinsamen Batch durch WavLM schicken (deutlich schneller auf CPU)
+        # Run all windows in one WavLM batch for faster CPU inference
         temp = self.temperature if temperature is None else float(temperature)
         batch = torch.from_numpy(np.stack(windows)).float()
         logits = self._logits_from_waveforms(batch) / max(temp, 1e-4)
         raw_probs = torch.softmax(logits, dim=1).cpu().numpy()
 
-        # Exponentielle Glättung (EMA) verhindert nervöses Springen zwischen benachbarten Fenstern
+        # Exponential moving average (EMA) prevents jitter across adjacent windows
         timeline = []
         smoothed = raw_probs[0].copy()
         for idx, t in enumerate(times):
@@ -190,10 +190,10 @@ class Prediction:
 if __name__ == "__main__":
     pred = Prediction()
     while True:
-        input("\nEnter drücken und 4s sprechen (Strg+C zum Beenden) ")
+        input("\nPress Enter and speak for 4s (Ctrl+C to quit) ")
         y = record()
-        print(f"Pegel (RMS): {compute_rms(y):.4f}")
+        print(f"Level (RMS): {compute_rms(y):.4f}")
         show(pred.predict(y))
-        response = input("Noch einmal testen? (y/n): ").strip().lower()
+        response = input("Do you want to test once more? (y/n): ").strip().lower()
         if response != "y":
             break

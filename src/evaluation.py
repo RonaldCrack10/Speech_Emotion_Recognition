@@ -1,4 +1,4 @@
-"""evaluation.py: Bewertet ser.pt auf dem Testset, kalibriert Konfidenzen und erstellt Plots."""
+"""evaluation.py: Evaluate trained model on the test set, calibrate confidence, and export plots."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ RESULTS = ROOT / "results"
 
 
 def expected_calibration_error(probs: np.ndarray, targets: np.ndarray, n_bins: int = 10) -> float:
-    """Berechnet den Expected Calibration Error (ECE): Abstand zwischen Konfidenz und echter Trefferquote."""
+    """Compute Expected Calibration Error (ECE): gap between confidence and empirical accuracy."""
     confidences = probs.max(axis=1)
     preds = probs.argmax(axis=1)
     accuracies = (preds == targets).astype(np.float64)
@@ -41,7 +41,7 @@ def expected_calibration_error(probs: np.ndarray, targets: np.ndarray, n_bins: i
 
 
 def fit_temperature(val_logits: np.ndarray, val_targets: np.ndarray) -> float:
-    """Optimiert eine skalare Temperatur T auf dem Val-Set (senkt Überkonfidenz ohne Genauigkeitsverlust)."""
+    """Fit a scalar temperature T on validation logits to reduce overconfidence without losing accuracy."""
     logits_t = torch.from_numpy(val_logits).float()
     targets_t = torch.from_numpy(val_targets).long()
     log_temp = nn.Parameter(torch.zeros(1))
@@ -63,9 +63,9 @@ def plot_normalized_confusion_matrix(
     cm: np.ndarray,
     class_names: list[str],
     out_path: Path,
-    title: str = "Test Confusion Matrix (Speaker-Independent)",
+    title: str = "Test Confusion Matrix",
 ) -> None:
-    """Speichert eine normierte Confusion Matrix (% Recall + absolute Anzahl pro Zelle)."""
+    """Save a row-normalized confusion matrix showing recall (%) and raw counts per cell."""
     row_sums = np.maximum(cm.sum(axis=1, keepdims=True), 1)
     cm_norm = cm / row_sums
 
@@ -105,7 +105,7 @@ def plot_normalized_confusion_matrix(
 
 
 def plot_layer_weights(weights: np.ndarray, out_path: Path) -> None:
-    """Visualisiert die gelernte Bedeutung der 25 WavLM-Schichten."""
+    """Visualize the learned importance across all 25 WavLM-Large layers."""
     layers = np.arange(len(weights))
     peak_idx = int(np.argmax(weights))
     colors = ["#ec4899" if i == peak_idx else ("#6366f1" if w >= np.median(weights) else "#94a3b8") for i, w in enumerate(weights)]
@@ -129,7 +129,7 @@ def plot_layer_weights(weights: np.ndarray, out_path: Path) -> None:
 
 
 def run_evaluation(ckpt_path: Path = CKPT, out_dir: Path = RESULTS) -> dict:
-    """Evaluiert das Modell auf Val/Test, kalibriert die Temperatur und speichert JSON & Plots."""
+    """Evaluate the checkpoint on val/test splits, fit temperature scaling, and save JSON + plots."""
     model, ckpt = load_checkpoint(ckpt_path=ckpt_path, map_location="cpu")
     ckpt_labels = list(ckpt["labels"])
 
@@ -142,7 +142,7 @@ def run_evaluation(ckpt_path: Path = CKPT, out_dir: Path = RESULTS) -> dict:
         val_logits = model(torch.from_numpy(X_val_n)).numpy()
         test_logits = model(torch.from_numpy(X_test_n)).numpy()
 
-    # Temperatur auf Validation fitten (verhindert Test-Leakage)
+    # Fit temperature strictly on validation logits to avoid test-set leakage
     temperature = fit_temperature(val_logits, y_val)
     raw_probs = torch.softmax(torch.from_numpy(test_logits), dim=1).numpy()
     cal_probs = torch.softmax(torch.from_numpy(test_logits / temperature), dim=1).numpy()
