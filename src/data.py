@@ -202,7 +202,7 @@ def to_mono_float32(y: np.ndarray, sr: int = sample_rate) -> np.ndarray:
     return arr
 
 
-def trim_silence_vad(mono: np.ndarray, sr: int = sample_rate, pad_ms: int = 100) -> np.ndarray:
+def trim_silence_vad(mono: np.ndarray, sr: int = sample_rate, pad_ms: int = 100) -> np.ndarray: # Voice Activity Detection: Makes difference between Background noise and human voice.
     """Trim silence and room noise using an adaptive noise-floor threshold.
 
     Why instead of plain librosa.effects.trim?
