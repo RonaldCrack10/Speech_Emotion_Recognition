@@ -61,7 +61,8 @@ def load_split_full(name: str) -> dict[str, np.ndarray]:
 class WeightedSER(nn.Module):
     """Mixes all WavLM layers via learned softmax weights and classifies with a 2-layer MLP."""
 
-    def __init__(self, n_layers: int = 25, hidden: int = 1024, n_classes: int = 7, dropout: float = 0.3):
+    def __init__(self, n_layers: int = 25, hidden: int = 1024, n_classes: int = 7, dropout: float = 0.3): # We use the create a (sub)-model from the orignal wavlm model which directly connects to the actual parameters (from model in hugging face) and from there the SER model is been fine tuned.
+        # More explanation in the readme.md
         super().__init__()
         # Initialized to zeros so softmax starts with a uniform 1/n_layers weighting
         self.layer_w = nn.Parameter(torch.zeros(n_layers))
